@@ -1,8 +1,8 @@
-# Medi-Co: AI-Powered Clinical Decision Support System
+# MedEase: AI-Powered Clinical Decision Support System
 
 ## 🎯 Project Overview
 
-Medi-Co is an innovative AI-powered clinical decision support system that combines **drug interaction checking**, **prescription verification**, and **medical document management** to enhance healthcare delivery and patient safety. Built for the healthcare ecosystem, it serves both healthcare professionals and patients with intelligent tools for safer medical practices.
+MedEase is an innovative AI-powered clinical decision support system that combines **drug interaction checking**, **prescription verification**, and **medical document management** to enhance healthcare delivery and patient safety. Built for the healthcare ecosystem, it serves both healthcare professionals and patients with intelligent tools for safer medical practices.
 
 ## 🌟 Key Features
 

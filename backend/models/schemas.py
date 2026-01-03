@@ -95,3 +95,17 @@ class FileSummaryResponse(BaseModel):
     files_processed: List[str]
     key_findings: List[str]
     recommendations: List[str]
+
+# --- Drug Validation (deterministic, dataset-only) ---
+
+class DrugValidationRequest(BaseModel):
+    drugs: List[str]
+
+class ValidatedDrug(BaseModel):
+    input: str
+    drug_id: str
+    primary_name: str
+
+class DrugValidationResponse(BaseModel):
+    recognized: List[ValidatedDrug]
+    unknown: List[str]

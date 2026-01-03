@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from models.schemas import DrugSearchResponse
+from models.schemas import DrugSearchResponse, DrugValidationRequest, DrugValidationResponse, ValidatedDrug
 from utils.data_loader import get_data
 
 router = APIRouter()
@@ -47,3 +47,24 @@ def search_drug(drug_name: str):
         search_term=drug_name,
         message="No matches found"
     )
+
+@router.post("/validate-drugs", summary="Validate a list of drug names (no fuzzy matching)", response_model=DrugValidationResponse)
+def validate_drugs(payload: DrugValidationRequest):
+    """
+    Deterministically validate provided drug names against the dataset.
+    - No fuzzy/AI matching
+    - Returns recognized drugs with DrugBank IDs and primary names, plus unknown list
+    """
+    interactions_df, name_to_id, id_to_name = get_data()
+    recognized = []
+    unknown = []
+
+    for raw in payload.drugs:
+        key = raw.lower().strip()
+        if key in name_to_id:
+            did = name_to_id[key]
+            recognized.append(ValidatedDrug(input=raw, drug_id=did, primary_name=id_to_name.get(did, did)))
+        else:
+            unknown.append(raw)
+
+    return DrugValidationResponse(recognized=recognized, unknown=unknown)

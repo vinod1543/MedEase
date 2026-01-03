@@ -522,89 +522,72 @@ async def generate_patient_summary(patient_id: str, summary_request: FileSummary
     try:
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key:
-            print("❌ GEMINI_API_KEY not found")
-            raise HTTPException(status_code=500, detail="AI service not available")
-        
-        print("🤖 Calling Gemini AI for summary generation...")
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel('gemini-1.5-flash-latest')
-        
-        summary_prompts = {
-            "comprehensive": f"""
-            Analyze the following medical records for patient {patient_id} and provide a comprehensive medical summary.
-            
-            Medical Records:
-            {combined_text}
-            
-            Provide a structured analysis in JSON format:
-            {{
-                "summary": "Comprehensive medical history and current status",
-                "key_findings": ["Important medical findings", "Test results", "Diagnoses"],
-                "recommendations": ["Treatment recommendations", "Follow-up care", "Monitoring needs"],
-                "medical_history": "Chronological medical history",
-                "current_medications": "Current medications if mentioned",
-                "recent_tests": "Recent test results and lab values",
-                "risk_factors": "Identified risk factors and concerns"
-            }}
-            """,
-            "brief": f"""
-            Provide a brief medical summary for patient {patient_id} based on these records:
-            
-            {combined_text}
-            
-            JSON format:
-            {{
-                "summary": "Brief overview of patient's medical status",
-                "key_findings": ["Top 3-5 most important findings"],
-                "recommendations": ["Essential recommendations"]
-            }}
-            """,
-            "medications": f"""
-            Focus on medication history and management for patient {patient_id}:
-            
-            {combined_text}
-            
-            JSON format:
-            {{
-                "summary": "Medication history and current prescriptions",
-                "key_findings": ["Current medications", "Medication changes", "Drug interactions"],
-                "recommendations": ["Medication management recommendations"]
-            }}
-            """
-        }
-        
-        prompt = summary_prompts.get(summary_request.summary_type, summary_prompts["comprehensive"])
-        response = model.generate_content(prompt)
-        
-        # Clean and parse response
-        response_text = response.text.strip()
-        if response_text.startswith('```json'):
-            response_text = response_text[7:]
-        if response_text.startswith('```'):
-            response_text = response_text[3:]
-        if response_text.endswith('```'):
-            response_text = response_text[:-3]
-        
-        response_text = response_text.strip()
-        
-        try:
-            analysis = json.loads(response_text)
-            return FileSummaryResponse(
-                summary=analysis.get("summary", "Summary generated"),
-                files_processed=processed_files,
-                key_findings=analysis.get("key_findings", []),
-                recommendations=analysis.get("recommendations", [])
+            # Graceful fallback: return a basic heuristic summary instead of failing
+            print("❌ GEMINI_API_KEY not found — returning fallback summary")
+            heuristic_findings = []
+            # Simple heuristics: look for key medical words
+            keywords = [
+                "diabetes", "hypertension", "asthma", "cancer", "renal", "hepatic",
+                "allergy", "allergies", "surgery", "medication", "drug", "dose",
+                "mg", "ml", "tablet", "capsule", "bp", "blood pressure", "glucose",
+                "cholesterol", "ldl", "hdl", "triglycerides"
+            ]
+            lowered = combined_text.lower()
+            for kw in keywords:
+                if kw in lowered:
+                    heuristic_findings.append(f"Mentioned: {kw}")
+
+            fallback_summary = (
+                "AI summarization is unavailable because GEMINI_API_KEY is not configured. "
+                f"Processed {len(processed_files)} file(s). This is a heuristic summary highlighting potential key terms."
             )
-        except json.JSONDecodeError:
             return FileSummaryResponse(
-                summary=response_text,
+                summary=fallback_summary,
                 files_processed=processed_files,
-                key_findings=["AI analysis completed"],
-                recommendations=["Please review the summary above"]
+                key_findings=heuristic_findings[:10] or ["No obvious key terms detected"],
+                recommendations=[
+                    "Configure GEMINI_API_KEY in backend/.env and restart the server to enable AI summaries.",
+                    "Review the patient's documents for diagnoses, medications, allergies, and recent tests."
+                ]
             )
+
+        print("🤖 Generating summary using helper (gemini-2.5-flash via generate_ai_summary)...")
+        ai_result = generate_ai_summary(combined_text, summary_request.summary_type)
+        return FileSummaryResponse(
+            summary=ai_result.get("summary", "Summary generated"),
+            files_processed=processed_files,
+            key_findings=ai_result.get("key_findings", []),
+            recommendations=ai_result.get("recommendations", [])
+        )
             
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Summary generation failed: {str(e)}")
+        # Fallback instead of failing with 500
+        print(f"❗ AI summary generation failed: {repr(e)}")
+        heuristic_findings = []
+        keywords = [
+            "diabetes", "hypertension", "asthma", "cancer", "renal", "hepatic",
+            "allergy", "allergies", "surgery", "medication", "drug", "dose",
+            "mg", "ml", "tablet", "capsule", "bp", "blood pressure", "glucose",
+            "cholesterol", "ldl", "hdl", "triglycerides"
+        ]
+        lowered = combined_text.lower()
+        for kw in keywords:
+            if kw in lowered:
+                heuristic_findings.append(f"Mentioned: {kw}")
+
+        fallback_summary = (
+            "AI summarization encountered an error and returned a fallback summary. "
+            f"Processed {len(processed_files)} file(s). Error: {str(e)}"
+        )
+        return FileSummaryResponse(
+            summary=fallback_summary,
+            files_processed=processed_files,
+            key_findings=heuristic_findings[:10] or ["No obvious key terms detected"],
+            recommendations=[
+                "Try again in a moment; if the issue persists, check GEMINI_API_KEY and network access.",
+                "Review the patient's documents for diagnoses, medications, allergies, and recent tests."
+            ]
+        )
 
 @router.delete("/files/{file_id}", summary="Delete medical file")
 async def delete_medical_file(file_id: str):
@@ -724,14 +707,26 @@ def read_medical_file(file_path):
             return f.read()
 
     elif ext == ".pdf":
+        try:
+            import PyPDF2  # local import to avoid global NameError if optional dep is missing
+        except ImportError:
+            raise ValueError("PyPDF2 is required to read PDF files. Please install it or upload a text-based file.")
+
         text = ""
         with open(file_path, "rb") as f:
             reader = PyPDF2.PdfReader(f)
             for page in reader.pages:
-                text += page.extract_text() + "\n"
+                try:
+                    text += (page.extract_text() or "") + "\n"
+                except Exception:
+                    continue
         return text
 
     elif ext == ".docx":
+        try:
+            import docx  # python-docx
+        except ImportError:
+            raise ValueError("python-docx is required to read DOCX files. Please install it or upload a text/PDF file.")
         doc = docx.Document(file_path)
         return "\n".join([para.text for para in doc.paragraphs])
 
@@ -853,8 +848,33 @@ async def chat_with_ai_about_patient(
         # Generate AI response
         print("🤖 Calling Gemini AI for chat response...")
         genai.configure(api_key=api_key)
-        model = genai.GenerativeModel('gemini-1.5-flash-latest')
-        
+        # Prefer a stable, generally-available model id; fall back if not accessible
+        model_ids = ['gemini-2.5-flash', 'gemini-1.5-flash']
+        model = None
+        last_err: Optional[Exception] = None
+        for mid in model_ids:
+            try:
+                print(f"🧠 Trying model: {mid}")
+                model = genai.GenerativeModel(mid)
+                # quick dry-run check by generating minimal content to validate access
+                _ = model.generate_content("ping")
+                print(f"✅ Model available: {mid}")
+                break
+            except Exception as m_err:
+                print(f"⚠️ Model not available: {mid} -> {m_err}")
+                last_err = m_err
+                model = None
+                continue
+        if model is None:
+            return {
+                "response": (
+                    "AI chat service is currently unavailable (no accessible Gemini model). "
+                    "Please verify your API key has access to 'gemini-1.5-flash' or 'gemini-2.5-flash' and try again."
+                ),
+                "context_used": "API unavailable",
+                "error": str(last_err) if last_err else "Unknown model access error"
+            }
+
         chat_prompt = f"""
         You are an AI medical assistant helping a doctor understand a patient's medical records. 
         
@@ -876,8 +896,24 @@ async def chat_with_ai_about_patient(
         Response:
         """
         
-        response = model.generate_content(chat_prompt)
-        ai_response = response.text.strip()
+        try:
+            response = model.generate_content(chat_prompt)
+        except Exception as gen_err:
+            print(f"❌ Chat generate_content failed: {gen_err}")
+            return {
+                "response": (
+                    "Sorry, I encountered an error while processing your question. "
+                    "Please try again in a moment. If this persists, your API key may not have access to the configured Gemini model."
+                ),
+                "context_used": f"Based on {len(files_used)} medical files: {', '.join(files_used)}",
+                "error": str(gen_err)
+            }
+
+        ai_response = (getattr(response, 'text', None) or "").strip()
+        if not ai_response:
+            ai_response = (
+                "I generated a response but it was empty. Please try rephrasing the question or try again."
+            )
         
         print(f"✅ AI chat response generated successfully")
         print(f"📄 Files used for context: {', '.join(files_used)}")
